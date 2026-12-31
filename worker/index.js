@@ -49,6 +49,7 @@ function safeUser(u) { return {id:u.id,name:u.name,email:u.email,role:u.role}; }
 export default {
  async fetch(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
+  if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
   if (method === "OPTIONS") return new Response(null,{status:204,headers:{ "access-control-allow-origin":"*", "access-control-allow-methods":"GET,POST,OPTIONS", "access-control-allow-headers":"content-type,authorization" }});
   try {
    if (path === "/api/health" && method === "GET") {
