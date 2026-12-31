@@ -1,1 +1,56 @@
-# MikroTik Cloud\n\nMulti-tenant cloud dashboard foundation for MikroTik hotspot operators, resellers and white-label providers.\n\n## Included\n- Workspace registration/login with bcrypt password hashing and JWT authentication.\n- Tenant-scoped router and voucher records.\n- Router API credentials encrypted at rest with AES-256-GCM.\n- RouterOS API connection test and hotspot-user sync.\n- Voucher batch generation (up to 500 per batch).\n- Super Admin overview and tenant plan/status endpoints.\n- Responsive dashboard and Render blueprint.\n\n## Important: MVP scope\nThis is an initial functional MVP, not a complete production SaaS. Payment collection/approval, reseller sub-account UI and commission ledger, custom domains, complete permission matrix, FreeRADIUS SQL/accounting, live session monitoring, voucher expiry enforcement, audit logs and automated backups are not implemented yet. Voucher validity is currently stored as a label and is not enforced by RouterOS. The Used metric is a placeholder.\n\n## Setup\n1. Copy .env.example to .env.\n2. Set MONGODB_URI, SUPER_ADMIN_EMAIL and a strong SUPER_ADMIN_PASSWORD.\n3. Generate JWT_SECRET with a long random value.\n4. Generate ENCRYPTION_KEY using: openssl rand -hex 32\n5. Run npm install then npm start.\n6. Open http://localhost:10000.\n\n## Router security\nEnable RouterOS API only for a dedicated least-privilege user. Restrict the API service with a firewall allowlist for the app server's static egress IP. Prefer TLS API with a valid certificate. Never expose API to all internet addresses. Test on a non-production router before customer deployment.\n\n## Render\nCreate a Web Service from this repository. Build: npm install. Start: npm start. Add all .env.example variables in the Render Environment panel and use a persistent MongoDB service.\n\n## API\nPOST /api/auth/register, POST /api/auth/login, GET /api/dashboard, GET/POST /api/routers, POST /api/routers/:id/test, POST /api/vouchers/generate, POST /api/vouchers/:id/sync, GET/PATCH /api/admin/tenants.\n\nProprietary project — define commercial license terms before distribution.\n
+# MikroTik Cloud
+
+Multi-tenant ISP management platform foundation for MikroTik RouterOS, hotspot operators and resellers.
+
+## Current implementation
+
+- Tenant workspace registration and login (bcrypt + JWT).
+- Tenant-scoped router and voucher records.
+- Router API credentials encrypted at rest using AES-256-GCM.
+- RouterOS connection test and hotspot-user voucher synchronization.
+- Voucher batch generation (up to 500 per batch).
+- Super Admin tenant overview and plan/status controls.
+- RouterOS read-only network monitor for system resources, interfaces, IP addresses, routes, DHCP, Hotspot, PPP, pools, queues, firewall, DNS and logs.
+- Explicit RouterOS command allowlist; clients cannot submit arbitrary RouterOS commands.
+- GitHub Actions tests and JavaScript syntax checks.
+
+## Not yet production complete
+
+This is an incremental foundation, **not yet a complete ISP production platform**. The following still need implementation and hardware/integration testing:
+
+- Central RADIUS authentication and accounting across multiple MikroTik routers.
+- Global voucher policy, single-use enforcement across routers, expiry and quota enforcement.
+- Full PPPoE customer lifecycle and automated suspension/reactivation.
+- Billing, invoices, payment reconciliation and accounting reports.
+- Write-capable management for RouterOS configuration (firewall, NAT, VLAN, DHCP, VPN, queues, etc.).
+- Staff permissions, reseller hierarchy/commission ledger, audit trail and notifications.
+- Backup/restore workflow, monitoring jobs and alerting.
+- Cloudflare Workers/D1 deployment adapter and migration from the current Node.js/MongoDB runtime.
+- RouterOS hardware/version compatibility testing and end-to-end tests against real devices.
+
+The read-only monitor requires RouterOS API reachability and a dedicated least-privilege API account. Do not expose RouterOS API ports to the whole internet. Restrict access to trusted source IPs or use a secure outbound agent/tunnel design. Test on a non-production router first.
+
+## Local setup
+
+1. Copy `.env.example` to `.env`.
+2. Set `MONGODB_URI`, `JWT_SECRET`, `ENCRYPTION_KEY`, and optional Super Admin credentials.
+3. Generate an encryption key with `openssl rand -hex 32`.
+4. Run `npm install`.
+5. Run `npm test` and `npm run check`.
+6. Run `npm start`.
+
+## RouterOS API
+
+The dashboard currently exposes a restricted read-only endpoint:
+
+`GET /api/routers/:id/data/:section`
+
+Supported sections are defined in `src/routeros/commands.js`. Unsupported sections return 404. Voucher synchronization is a separate write action.
+
+## Deployment
+
+The current application is a Node.js + MongoDB application. It cannot be deployed unchanged to Cloudflare Workers. A separate Worker-compatible backend and database adapter are required before Cloudflare deployment. Do not treat the existing Render blueprint as a free always-on hosting guarantee.
+
+## Automated checks
+
+GitHub Actions runs `npm install`, `npm test` and `npm run check` on pushes and pull requests.
