@@ -1,0 +1,127 @@
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const id = () => crypto.randomUUID();
+const enc = (s) => new TextEncoder().encode(s);
+const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
+async function hashPassword(password, salt = crypto.getRandomValues(new Uint8Array(16))) {
+  const key = await crypto.subtle.importKey("raw", enc(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:210000,hash:"SHA-256"},key,256);
+  return b64(salt)+"."+b64(bits);
+}
+async function verifyPassword(password, stored) {
+  const [s, expected] = String(stored).split(".");
+  if (!s || !expected) return false;
+  const actual = await hashPassword(password, unb64(s));
+  return actual.split(".")[1] === expected;
+}
+async function signToken(user, secret) {
+  const header = b64(enc(JSON.stringify({alg:"HS256",typ:"JWT"})));
+  const payload = b64(enc(JSON.stringify({sub:user.id,tenant:user.tenant_id,role:user.role,exp:Math.floor(Date.now()/1000)+604800})));
+  const key = await crypto.subtle.importKey("raw",enc(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const sig = b64(await crypto.subtle.sign("HMAC",key,enc(header+"."+payload)));
+  return header+"."+payload+"."+sig;
+}
+async function authenticate(request, env) {
+  const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i,"");
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const key = await crypto.subtle.importKey("raw",enc(env.JWT_SECRET),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+    const valid = await crypto.subtle.verify("HMAC",key,unb64(parts[2]),enc(parts[0]+"."+parts[1]));
+    if (!valid) return null;
+    const p = JSON.parse(new TextDecoder().decode(unb64(parts[1])));
+    if (p.exp < Date.now()/1000) return null;
+    const user = await env.DB.prepare("SELECT id,name,email,role,tenant_id,active FROM users WHERE id=?").bind(p.sub).first();
+    return user?.active ? user : null;
+  } catch { return null; }
+}
+async function encryptSecret(value, secret) {
+  const raw = Uint8Array.from(secret.match(/[a-f0-9]{2}/gi) || [], x => parseInt(x,16));
+  if (raw.length !== 32) throw new Error("ENCRYPTION_KEY must be 64 hex characters");
+  const key = await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({name:"AES-GCM",iv},key,enc(value));
+  return b64(iv)+"."+b64(cipher);
+}
+async function body(request) { try { return await request.json(); } catch { return {}; } }
+function safeUser(u) { return {id:u.id,name:u.name,email:u.email,role:u.role}; }
+
+export default {
+ async fetch(request, env) {
+  const url = new URL(request.url), path = url.pathname, method = request.method;
+  if (method === "OPTIONS") return new Response(null,{status:204,headers:{ "access-control-allow-origin":"*", "access-control-allow-methods":"GET,POST,OPTIONS", "access-control-allow-headers":"content-type,authorization" }});
+  try {
+   if (path === "/api/health" && method === "GET") {
+    const row = await env.DB.prepare("SELECT 1 AS ok").first();
+    return json({ok:!!row,app:"MikroTik Cloud",runtime:"Cloudflare Workers",db:row?"connected":"disconnected"});
+   }
+   if (path === "/api/auth/register" && method === "POST") {
+    const b=await body(request);
+    if (!b.name || !b.workspace || !/^\S+@\S+\.\S+$/.test(b.email||"") || String(b.password||"").length<10) return json({error:"Name, workspace, valid email and 10+ character password required"},400);
+    const email=String(b.email).toLowerCase(), exists=await env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first();
+    if(exists) return json({error:"Email already registered"},409);
+    const userId=id(), tenantId=id(), slug=String(b.workspace).toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+crypto.randomUUID().slice(0,6);
+    const passwordHash=await hashPassword(String(b.password));
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO tenants(id,name,slug,owner_user_id,brand_name) VALUES(?,?,?,?,?)").bind(tenantId,b.workspace,slug,userId,b.workspace),
+      env.DB.prepare("INSERT INTO users(id,tenant_id,name,email,password_hash,role) VALUES(?,?,?,?,?,'owner')").bind(userId,tenantId,b.name,email,passwordHash)
+    ]);
+    const user={id:userId,name:b.name,email,role:"owner",tenant_id:tenantId};
+    return json({token:await signToken(user,env.JWT_SECRET),user:safeUser(user),tenant:{id:tenantId,name:b.workspace,plan:"trial"}},201);
+   }
+   if (path === "/api/auth/login" && method === "POST") {
+    const b=await body(request), u=await env.DB.prepare("SELECT * FROM users WHERE email=? COLLATE NOCASE").bind(String(b.email||"")).first();
+    if(!u || !u.active || !await verifyPassword(String(b.password||""),u.password_hash)) return json({error:"Invalid email or password"},401);
+    return json({token:await signToken(u,env.JWT_SECRET),user:safeUser(u)});
+   }
+   const user=await authenticate(request,env);
+   if(!user) return json({error:"Login required"},401);
+   if(path==="/api/me" && method==="GET") {
+    const tenant=await env.DB.prepare("SELECT id,name,slug,plan,status,brand_name AS brandName FROM tenants WHERE id=?").bind(user.tenant_id).first();
+    if(!tenant || tenant.status!=="active") return json({error:"Workspace suspended"},403);
+    return json({user:safeUser(user),tenant});
+   }
+   if(path==="/api/dashboard" && method==="GET") {
+    const t=user.tenant_id;
+    const [routers,vouchers,synced,used,tenant]=await Promise.all([
+     env.DB.prepare("SELECT COUNT(*) n FROM routers WHERE tenant_id=?").bind(t).first(),
+     env.DB.prepare("SELECT COUNT(*) n FROM vouchers WHERE tenant_id=?").bind(t).first(),
+     env.DB.prepare("SELECT COUNT(*) n FROM vouchers WHERE tenant_id=? AND status='synced'").bind(t).first(),
+     env.DB.prepare("SELECT COUNT(*) n FROM vouchers WHERE tenant_id=? AND status='used'").bind(t).first(),
+     env.DB.prepare("SELECT name,plan FROM tenants WHERE id=?").bind(t).first()
+    ]);
+    return json({routers:routers.n,vouchers:vouchers.n,synced:synced.n,used:used.n,workspace:tenant.name,plan:tenant.plan});
+   }
+   if(path==="/api/routers" && method==="GET") {
+    const rows=await env.DB.prepare("SELECT id,_id,name,host,api_port AS port,username,status,identity,version,last_seen AS lastSeen,created_at AS createdAt FROM routers WHERE tenant_id=? ORDER BY created_at DESC").bind(user.tenant_id).all();
+    return json(rows.results.map(r=>({...r,_id:r.id})));
+   }
+   if(path==="/api/routers" && method==="POST") {
+    const b=await body(request);
+    if(!b.name||!b.host||!b.username||!b.password) return json({error:"Router name, host, username and password required"},400);
+    const rid=id(), cipher=await encryptSecret(String(b.password),env.ENCRYPTION_KEY);
+    await env.DB.prepare("INSERT INTO routers(id,tenant_id,name,host,api_port,username,password_cipher) VALUES(?,?,?,?,?,?,?)").bind(rid,user.tenant_id,b.name,b.host,Number(b.port)||8729,b.username,cipher).run();
+    return json({id:rid,_id:rid,name:b.name,host:b.host,status:"unknown"},201);
+   }
+   if(path==="/api/vouchers" && method==="GET") {
+    const rows=await env.DB.prepare("SELECT id,_id,router_id AS router,batch_id AS batch,username,password,profile,duration,price,status,created_at AS createdAt FROM vouchers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(user.tenant_id).all();
+    return json(rows.results.map(v=>({...v,_id:v.id})));
+   }
+   if(path==="/api/vouchers/generate" && method==="POST") {
+    const b=await body(request), n=Number(b.quantity);
+    if(!Number.isInteger(n)||n<1||n>500) return json({error:"Quantity must be 1 to 500"},400);
+    const router=await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(b.routerId,user.tenant_id).first();
+    if(!router) return json({error:"Router not found"},404);
+    const batch="B"+Date.now().toString(36).toUpperCase(), made=[];
+    for(let i=0;i<n;i++){
+     const username=(String(b.prefix||"MC").replace(/[^a-z0-9]/gi,"").slice(0,6))+crypto.randomUUID().replace(/-/g,"").slice(0,8).toUpperCase();
+     const password=crypto.randomUUID().replace(/-/g,"").slice(0,8);
+     made.push({id:id(),tenant_id:user.tenant_id,router_id:router.id,batch_id:batch,username,password,profile:String(b.profile||"default"),duration:String(b.duration||"1d"),price:Math.max(0,Number(b.price)||0)});
+    }
+    await env.DB.batch(made.map(v=>env.DB.prepare("INSERT INTO vouchers(id,tenant_id,router_id,batch_id,username,password,profile,duration,price) VALUES(?,?,?,?,?,?,?,?,?)").bind(v.id,v.tenant_id,v.router_id,v.batch_id,v.username,v.password,v.profile,v.duration,v.price)));
+    return json({batch,count:made.length,vouchers:made.map(v=>({...v,_id:v.id}))},201);
+   }
+   return json({error:"API route not found"},404);
+  } catch(e) { return json({error:"Server error",detail:env.ENVIRONMENT==="development"?e.message:undefined},500); }
+ }
+};
