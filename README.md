@@ -54,3 +54,23 @@ The current application is a Node.js + MongoDB application. It cannot be deploye
 ## Automated checks
 
 GitHub Actions runs `npm install`, `npm test` and `npm run check` on pushes and pull requests.
+
+
+## Cloudflare deployment and secure RouterOS agent
+
+The Cloudflare Worker now includes a D1-backed outbound-agent pairing and command queue. The router agent is in `agent/`; it makes outbound HTTPS requests to the Worker and performs read-only RouterOS API calls from a host inside the router LAN. This avoids exposing RouterOS API ports to the public internet.
+
+### Deploy
+
+The GitHub Actions workflow applies D1 migrations and deploys the Worker when the configured branch is pushed. Check the Actions tab and the health endpoint before using the new endpoints:
+
+`https://mikrotik-cloud.shohelranarockey.workers.dev/api/health`
+
+### Pair a router
+
+1. Add the router record in the dashboard.
+2. Click **Pair agent** on that router. Copy the one-time token; it is not shown again.
+3. On a Linux host inside that router's LAN, follow [agent/README.md](agent/README.md). Put the router ID from the dashboard in `agent/routers.json`.
+4. Run the agent and use **Test via agent** or the Network Monitor in the dashboard.
+
+The agent currently supports connection tests and allowlisted read-only monitoring. It does **not** yet provision Hotspot vouchers or PPPoE secrets, run central RADIUS, or perform billing gateway transactions. Those features require separate implementation and real-router integration tests; do not treat the platform as production-complete until those are delivered and verified.
