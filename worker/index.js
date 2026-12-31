@@ -123,6 +123,6 @@ export default {
     return json({batch,count:made.length,vouchers:made.map(v=>({...v,_id:v.id}))},201);
    }
    return json({error:"API route not found"},404);
-  } catch(e) { return json({error:"Server error",detail:env.ENVIRONMENT==="development"?e.message:undefined},500); }
+  } catch(e) { console.error("MikroTik Cloud API error:", e?.stack || e); return json({error:"Server error",detail:String(e?.message || e)},500); }
  }
 };
