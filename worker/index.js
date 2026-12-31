@@ -122,6 +122,53 @@ export default {
     await env.DB.batch(made.map(v=>env.DB.prepare("INSERT INTO vouchers(id,tenant_id,router_id,batch_id,username,password,profile,duration,price) VALUES(?,?,?,?,?,?,?,?,?)").bind(v.id,v.tenant_id,v.router_id,v.batch_id,v.username,v.password,v.profile,v.duration,v.price)));
     return json({batch,count:made.length,vouchers:made.map(v=>({...v,_id:v.id}))},201);
    }
+   if(path==="/api/ppp-customers" && method==="GET") {
+    const rows=await env.DB.prepare("SELECT id,router_id AS routerId,full_name AS fullName,username,profile,monthly_fee AS monthlyFee,status,created_at AS createdAt FROM ppp_customers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 1000").bind(user.tenant_id).all();
+    return json(rows.results);
+   }
+   if(path==="/api/ppp-customers" && method==="POST") {
+    const b=await body(request), fullName=String(b.fullName||"").trim(), username=String(b.username||"").trim();
+    if(!fullName||!username) return json({error:"Customer name and PPP username are required"},400);
+    const routerId=b.routerId||null;
+    if(routerId && !await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(routerId,user.tenant_id).first()) return json({error:"Router not found"},404);
+    const cid=id();
+    try { await env.DB.prepare("INSERT INTO ppp_customers(id,tenant_id,router_id,full_name,username,profile,monthly_fee,status) VALUES(?,?,?,?,?,?,?,'active')").bind(cid,user.tenant_id,routerId,fullName,username,String(b.profile||"default"),Math.max(0,Number(b.monthlyFee)||0)).run(); }
+    catch(e) { if(String(e.message).includes("UNIQUE")) return json({error:"PPP username already exists in this workspace"},409); throw e; }
+    await env.DB.prepare("INSERT INTO audit_logs(id,tenant_id,user_id,action,target_type,target_id) VALUES(?,?,?,'ppp.customer.created','ppp_customer',?)").bind(id(),user.tenant_id,user.id,cid).run();
+    return json({id:cid,fullName,username,profile:String(b.profile||"default"),monthlyFee:Math.max(0,Number(b.monthlyFee)||0),status:"active"},201);
+   }
+   const pppMatch=path.match(/^\\/api\\/ppp-customers\\/([a-f0-9-]+)$/i);
+   if(pppMatch && method==="PATCH") {
+    const b=await body(request), cid=pppMatch[1];
+    const old=await env.DB.prepare("SELECT id FROM ppp_customers WHERE id=? AND tenant_id=?").bind(cid,user.tenant_id).first();
+    if(!old) return json({error:"Customer not found"},404);
+    const fullName=String(b.fullName||"").trim(), profile=String(b.profile||"default"), fee=Math.max(0,Number(b.monthlyFee)||0), status=["active","suspended"].includes(b.status)?b.status:"active";
+    if(!fullName) return json({error:"Customer name is required"},400);
+    await env.DB.prepare("UPDATE ppp_customers SET full_name=?,profile=?,monthly_fee=?,status=? WHERE id=? AND tenant_id=?").bind(fullName,profile,fee,status,cid,user.tenant_id).run();
+    return json({ok:true});
+   }
+   if(pppMatch && method==="DELETE") {
+    const r=await env.DB.prepare("DELETE FROM ppp_customers WHERE id=? AND tenant_id=?").bind(pppMatch[1],user.tenant_id).run();
+    return r.meta.changes?json({ok:true}):json({error:"Customer not found"},404);
+   }
+   if(path==="/api/invoices" && method==="GET") {
+    const rows=await env.DB.prepare("SELECT i.id,i.customer_id AS customerId,i.invoice_no AS invoiceNo,i.amount,i.status,i.due_date AS dueDate,i.paid_at AS paidAt,i.created_at AS createdAt,p.full_name AS customerName,p.username FROM invoices i LEFT JOIN ppp_customers p ON p.id=i.customer_id WHERE i.tenant_id=? ORDER BY i.created_at DESC LIMIT 1000").bind(user.tenant_id).all();
+    return json(rows.results);
+   }
+   if(path==="/api/invoices" && method==="POST") {
+    const b=await body(request), customer=await env.DB.prepare("SELECT id,monthly_fee FROM ppp_customers WHERE id=? AND tenant_id=?").bind(b.customerId,user.tenant_id).first();
+    if(!customer) return json({error:"Customer not found"},404);
+    const amount=Number(b.amount??customer.monthly_fee);
+    if(!Number.isFinite(amount)||amount<=0) return json({error:"Invoice amount must be greater than zero"},400);
+    const invoiceId=id(), invoiceNo="INV-"+new Date().toISOString().slice(0,10).replace(/-/g,"")+"-"+crypto.randomUUID().slice(0,6).toUpperCase();
+    await env.DB.prepare("INSERT INTO invoices(id,tenant_id,customer_id,invoice_no,amount,due_date) VALUES(?,?,?,?,?,?)").bind(invoiceId,user.tenant_id,customer.id,invoiceNo,amount,b.dueDate||null).run();
+    return json({id:invoiceId,invoiceNo,amount,status:"unpaid",dueDate:b.dueDate||null},201);
+   }
+   const invoiceMatch=path.match(/^\\/api\\/invoices\\/([a-f0-9-]+)\\/paid$/i);
+   if(invoiceMatch && method==="POST") {
+    const r=await env.DB.prepare("UPDATE invoices SET status='paid',paid_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=? AND status='unpaid'").bind(invoiceMatch[1],user.tenant_id).run();
+    return r.meta.changes?json({ok:true,status:"paid"}):json({error:"Unpaid invoice not found"},404);
+   }
    return json({error:"API route not found"},404);
   } catch(e) { console.error("MikroTik Cloud API error:", e?.stack || e); return json({error:"Server error",detail:String(e?.message || e)},500); }
  }
