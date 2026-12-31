@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import fs from 'node:fs';
-import { RouterOSAPI } from 'node-routeros';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { RouterOSAPI } = require('node-routeros');
 
 const cloud = (process.env.CLOUD_URL || '').replace(/\/$/, '');
 const token = process.env.AGENT_TOKEN || '';
