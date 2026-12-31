@@ -93,7 +93,7 @@ export default {
     return json({routers:routers.n,vouchers:vouchers.n,synced:synced.n,used:used.n,workspace:tenant.name,plan:tenant.plan});
    }
    if(path==="/api/routers" && method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,_id,name,host,api_port AS port,username,status,identity,version,last_seen AS lastSeen,created_at AS createdAt FROM routers WHERE tenant_id=? ORDER BY created_at DESC").bind(user.tenant_id).all();
+    const rows=await env.DB.prepare("SELECT id,name,host,api_port AS port,username,status,identity,version,last_seen AS lastSeen,created_at AS createdAt FROM routers WHERE tenant_id=? ORDER BY created_at DESC").bind(user.tenant_id).all();
     return json(rows.results.map(r=>({...r,_id:r.id})));
    }
    if(path==="/api/routers" && method==="POST") {
@@ -104,7 +104,7 @@ export default {
     return json({id:rid,_id:rid,name:b.name,host:b.host,status:"unknown"},201);
    }
    if(path==="/api/vouchers" && method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,_id,router_id AS router,batch_id AS batch,username,password,profile,duration,price,status,created_at AS createdAt FROM vouchers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(user.tenant_id).all();
+    const rows=await env.DB.prepare("SELECT id,router_id AS router,batch_id AS batch,username,password,profile,duration,price,status,created_at AS createdAt FROM vouchers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(user.tenant_id).all();
     return json(rows.results.map(v=>({...v,_id:v.id})));
    }
    if(path==="/api/vouchers/generate" && method==="POST") {
