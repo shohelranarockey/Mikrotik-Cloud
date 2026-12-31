@@ -44,6 +44,10 @@ async function encryptSecret(value, secret) {
   return b64(iv)+"."+b64(cipher);
 }
 async function body(request) { try { return await request.json(); } catch { return {}; } }
+async function digest(value) {
+ const bytes=await crypto.subtle.digest("SHA-256",enc(value));
+ return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
 function safeUser(u) { return {id:u.id,name:u.name,email:u.email,role:u.role}; }
 
 export default {
@@ -75,8 +79,51 @@ export default {
     if(!u || !u.active || !await verifyPassword(String(b.password||""),u.password_hash)) return json({error:"Invalid email or password"},401);
     return json({token:await signToken(u,env.JWT_SECRET),user:safeUser(u)});
    }
+   if(path==="/api/agent/next" && method==="GET") {
+    const token=(request.headers.get("authorization")||"").replace(/^Bearer\\s+/i,"");
+    if(!token) return json({error:"Agent token required"},401);
+    const agent=await env.DB.prepare("SELECT id,router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
+    if(!agent) return json({error:"Invalid agent token"},401);
+    await env.DB.prepare("UPDATE router_agents SET last_seen=CURRENT_TIMESTAMP WHERE id=?").bind(agent.id).run();
+    const command=await env.DB.prepare("SELECT id,router_id,action,section FROM router_commands WHERE router_id=? AND status='queued' ORDER BY created_at LIMIT 1").bind(agent.router_id).first();
+    if(!command) return json({command:null});
+    await env.DB.prepare("UPDATE router_commands SET status='running',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").bind(command.id).run();
+    return json({command});
+   }
+   if(path==="/api/agent/result" && method==="POST") {
+    const token=(request.headers.get("authorization")||"").replace(/^Bearer\\s+/i,""), agent=await env.DB.prepare("SELECT router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
+    if(!agent) return json({error:"Invalid agent token"},401);
+    const b=await body(request);
+    if(!b.id) return json({error:"Command id required"},400);
+    const status=b.ok?"done":"failed";
+    const r=await env.DB.prepare("UPDATE router_commands SET status=?,result_json=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND router_id=? AND status='running'").bind(status,b.ok?JSON.stringify(b.result||{}):null,b.ok?null:String(b.error||"Agent command failed"),b.id,agent.router_id).run();
+    return r.meta.changes?json({ok:true}):json({error:"Command not found"},404);
+   }
    const user=await authenticate(request,env);
    if(!user) return json({error:"Login required"},401);
+   const tokenMatch=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/agent-token$/i);
+   if(tokenMatch && method==="POST") {
+    const router=await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(tokenMatch[1],user.tenant_id).first();
+    if(!router) return json({error:"Router not found"},404);
+    const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
+    await env.DB.prepare("INSERT INTO router_agents(id,router_id,tenant_id,token_hash) VALUES(?,?,?,?) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,active=1,last_seen=NULL").bind(id(),router.id,user.tenant_id,await digest(token)).run();
+    return json({ok:true,token,warning:"Copy this token now. It cannot be viewed again."},201);
+   }
+   const commandMatch=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/commands$/i);
+   if(commandMatch && method==="POST") {
+    const router=await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(commandMatch[1],user.tenant_id).first();
+    if(!router) return json({error:"Router not found"},404);
+    const b=await body(request), action=b.action==="test"?"test":"read";
+    if(action==="read" && !["identity","resource","interfaces","ipAddresses","routes","dhcpServers","dhcpLeases","hotspotServers","hotspotUsers","hotspotActive","hotspotProfiles","pppSecrets","pppActive","pppProfiles","pools","simpleQueues","firewallFilter","firewallNat","firewallMangle","addressLists","dns","logs"].includes(b.section)) return json({error:"Unsupported read-only section"},400);
+    const cid=id();
+    await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section) VALUES(?,?,?,?,?)").bind(cid,router.id,user.tenant_id,action,action==="read"?b.section:null).run();
+    return json({id:cid,status:"queued"},202);
+   }
+   const commandStatus=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/commands\\/([a-f0-9-]+)$/i);
+   if(commandStatus && method==="GET") {
+    const r=await env.DB.prepare("SELECT id,status,result_json AS resultJson,error FROM router_commands WHERE id=? AND router_id=? AND tenant_id=?").bind(commandStatus[2],commandStatus[1],user.tenant_id).first();
+    return r?json({...r,result:r.resultJson?JSON.parse(r.resultJson):null}):json({error:"Command not found"},404);
+   }
    if(path==="/api/me" && method==="GET") {
     const tenant=await env.DB.prepare("SELECT id,name,slug,plan,status,brand_name AS brandName FROM tenants WHERE id=?").bind(user.tenant_id).first();
     if(!tenant || tenant.status!=="active") return json({error:"Workspace suspended"},403);
