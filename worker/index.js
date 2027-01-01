@@ -141,7 +141,7 @@ export default {
     await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section) VALUES(?,?,?,?,?)").bind(cid,router.id,user.tenant_id,action,action==="read"?b.section:null).run();
     return json({id:cid,status:"queued"},202);
    }
-   const genericCommand=path.match(/^\\/api\\/commands\\/([a-f0-9-]+)$/i);
+   const genericCommand=path.match(/^\/api\/commands\/([a-f0-9-]+)$/i);
    if(genericCommand && method==="GET") {
     const r=await env.DB.prepare("SELECT id,status,result_json AS resultJson,error FROM router_commands WHERE id=? AND tenant_id=?").bind(genericCommand[1],user.tenant_id).first();
     return r?json({...r,result:r.resultJson?JSON.parse(r.resultJson):null}):json({error:"Command not found"},404);
@@ -178,12 +178,12 @@ export default {
     await env.DB.prepare("INSERT INTO routers(id,tenant_id,name,host,api_port,username,password_cipher) VALUES(?,?,?,?,?,?,?)").bind(rid,user.tenant_id,b.name,b.host,Number(b.port)||8729,b.username,cipher).run();
     return json({id:rid,_id:rid,name:b.name,host:b.host,status:"unknown"},201);
    }
-   const routerDelete=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)$/i);
+   const routerDelete=path.match(/^\/api\/routers\/([a-f0-9-]+)$/i);
    if(routerDelete && method==="DELETE") {
     const r=await env.DB.prepare("DELETE FROM routers WHERE id=? AND tenant_id=?").bind(routerDelete[1],user.tenant_id).run();
     return r.meta.changes?json({ok:true}):json({error:"Router not found"},404);
    }
-   const voucherSync=path.match(/^\\/api\\/vouchers\\/([a-f0-9-]+)\\/sync$/i);
+   const voucherSync=path.match(/^\/api\/vouchers\/([a-f0-9-]+)\/sync$/i);
    if(voucherSync && method==="POST") {
     const v=await env.DB.prepare("SELECT id,router_id,username,password,profile,duration FROM vouchers WHERE id=? AND tenant_id=?").bind(voucherSync[1],user.tenant_id).first();
     if(!v) return json({error:"Voucher not found"},404);
