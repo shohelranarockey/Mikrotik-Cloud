@@ -173,6 +173,11 @@ export default {
     await env.DB.prepare("INSERT INTO routers(id,tenant_id,name,host,api_port,username,password_cipher) VALUES(?,?,?,?,?,?,?)").bind(rid,user.tenant_id,b.name,b.host,Number(b.port)||8729,b.username,cipher).run();
     return json({id:rid,_id:rid,name:b.name,host:b.host,status:"unknown"},201);
    }
+   const routerDelete=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)$/i);
+   if(routerDelete && method==="DELETE") {
+    const r=await env.DB.prepare("DELETE FROM routers WHERE id=? AND tenant_id=?").bind(routerDelete[1],user.tenant_id).run();
+    return r.meta.changes?json({ok:true}):json({error:"Router not found"},404);
+   }
    const voucherSync=path.match(/^\\/api\\/vouchers\\/([a-f0-9-]+)\\/sync$/i);
    if(voucherSync && method==="POST") {
     const v=await env.DB.prepare("SELECT id,router_id,username,password,profile,duration FROM vouchers WHERE id=? AND tenant_id=?").bind(voucherSync[1],user.tenant_id).first();
@@ -204,7 +209,7 @@ export default {
     return json({batch,count:made.length,vouchers:made.map(v=>({...v,_id:v.id}))},201);
    }
    if(path==="/api/ppp-customers" && method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,router_id AS routerId,full_name AS fullName,username,profile,monthly_fee AS monthlyFee,status,created_at AS createdAt FROM ppp_customers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 1000").bind(user.tenant_id).all();
+    const rows=await env.DB.prepare("SELECT id,router_id AS routerId,full_name AS fullName,username,profile,monthly_fee AS monthlyFee,status,provision_status AS provisionStatus,created_at AS createdAt FROM ppp_customers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 1000").bind(user.tenant_id).all();
     return json(rows.results);
    }
    if(path==="/api/ppp-customers" && method==="POST") {
