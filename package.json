@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check public/app.js && node --check src/routeros/commands.js && node --check worker/index.js"
+    "check": "node --check server.js && node --check public/app.js && node --check src/routeros/commands.js && node --check worker/index.js && node --check agent/agent.js"
   },
   "engines": {
     "node": ">=20"
