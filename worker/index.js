@@ -108,8 +108,18 @@ export default {
     const b=await body(request);
     if(!b.id) return json({error:"Command id required"},400);
     const status=b.ok?"done":"failed";
+    const command=await env.DB.prepare("SELECT section,payload_json FROM router_commands WHERE id=? AND router_id=? AND status='running'").bind(b.id,agent.router_id).first();
+    if(!command) return json({error:"Command not found"},404);
     const r=await env.DB.prepare("UPDATE router_commands SET status=?,result_json=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND router_id=? AND status='running'").bind(status,b.ok?JSON.stringify(b.result||{}):null,b.ok?null:String(b.error||"Agent command failed"),b.id,agent.router_id).run();
-    return r.meta.changes?json({ok:true}):json({error:"Command not found"},404);
+    if(r.meta.changes && command.section==="voucherSync") {
+      let p={}; try { p=JSON.parse(command.payload_json||"{}"); } catch {}
+      if(p.voucherId) await env.DB.prepare("UPDATE vouchers SET status=? WHERE id=? AND tenant_id=?").bind(b.ok?"synced":"failed",p.voucherId,agent.tenant_id).run();
+    }
+    if(r.meta.changes && ["pppProvision","pppSuspend","pppResume"].includes(command.section)) {
+      let p={}; try { p=JSON.parse(command.payload_json||"{}"); } catch {}
+      if(p.customerId) await env.DB.prepare("UPDATE ppp_customers SET provision_status=? WHERE id=? AND tenant_id=?").bind(b.ok?(command.section==="pppSuspend"?"suspended":"synced"):"failed",p.customerId,agent.tenant_id).run();
+    }
+    return json({ok:true});
    }
    const user=await authenticate(request,env);
    if(!user) return json({error:"Login required"},401);
@@ -162,6 +172,18 @@ export default {
     const rid=id(), cipher=await encryptSecret(String(b.password),env.ENCRYPTION_KEY);
     await env.DB.prepare("INSERT INTO routers(id,tenant_id,name,host,api_port,username,password_cipher) VALUES(?,?,?,?,?,?,?)").bind(rid,user.tenant_id,b.name,b.host,Number(b.port)||8729,b.username,cipher).run();
     return json({id:rid,_id:rid,name:b.name,host:b.host,status:"unknown"},201);
+   }
+   const voucherSync=path.match(/^\\/api\\/vouchers\\/([a-f0-9-]+)\\/sync$/i);
+   if(voucherSync && method==="POST") {
+    const v=await env.DB.prepare("SELECT id,router_id,username,password,profile,duration FROM vouchers WHERE id=? AND tenant_id=?").bind(voucherSync[1],user.tenant_id).first();
+    if(!v) return json({error:"Voucher not found"},404);
+    if(!v.router_id) return json({error:"Voucher has no router"},400);
+    const agent=await env.DB.prepare("SELECT id FROM router_agents WHERE router_id=? AND tenant_id=? AND active=1").bind(v.router_id,user.tenant_id).first();
+    if(!agent) return json({error:"Pair a Router Agent before syncing vouchers"},409);
+    const cid=id(), payload={voucherId:v.id,username:v.username,password:v.password,profile:v.profile,duration:v.duration};
+    await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section,payload_json) VALUES(?,?,?,'read','voucherSync',?)").bind(cid,v.router_id,user.tenant_id,JSON.stringify(payload)).run();
+    await env.DB.prepare("UPDATE vouchers SET status='queued' WHERE id=? AND tenant_id=?").bind(v.id,user.tenant_id).run();
+    return json({id:cid,status:"queued"},202);
    }
    if(path==="/api/vouchers" && method==="GET") {
     const rows=await env.DB.prepare("SELECT id,router_id AS router,batch_id AS batch,username,password,profile,duration,price,status,created_at AS createdAt FROM vouchers WHERE tenant_id=? ORDER BY created_at DESC LIMIT 500").bind(user.tenant_id).all();
