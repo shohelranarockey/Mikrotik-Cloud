@@ -1,0 +1,9 @@
+{
+  "REPLACE_WITH_ROUTER_ID": {
+    "host": "192.168.88.1",
+    "port": 8729,
+    "username": "cloud-agent",
+    "password": "CHANGE_THIS_TO_A_LONG_PASSWORD",
+    "tls": true
+  }
+}

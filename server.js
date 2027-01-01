@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express=require('express'),mongoose=require('mongoose'),bcrypt=require('bcryptjs'),jwt=require('jsonwebtoken'),crypto=require('crypto'),helmet=require('helmet'),cors=require('cors'),rateLimit=require('express-rate-limit'),path=require('path');
 const {RouterOSAPI}=require('node-routeros');
+const {getReadCommand}=require('./src/routeros/commands');
 const app=express();app.set('trust proxy',1);app.use(helmet({contentSecurityPolicy:false}));app.use(cors({origin:process.env.APP_URL?[process.env.APP_URL]:true}));app.use(express.json({limit:'1mb'}));app.use(rateLimit({windowMs:900000,limit:250}));app.use(express.static(path.join(__dirname,'public')));
 if(!process.env.ENCRYPTION_KEY||!/^[a-f0-9]{64}$/i.test(process.env.ENCRYPTION_KEY)){console.error('ENCRYPTION_KEY must be 64 hex characters');process.exit(1)}
 const key=Buffer.from(process.env.ENCRYPTION_KEY,'hex');
@@ -23,6 +24,22 @@ app.get('/api/routers',auth,tenantOnly,wrap(async(q,s)=>s.json(await Router.find
 app.post('/api/routers',auth,tenantOnly,wrap(async(q,s)=>{const b=q.body;if(!b.name||!b.host||!b.username||!b.password)return s.status(400).json({error:'Router name, host, username and password required'});const r=await Router.create({tenant:q.tenant._id,name:b.name,host:b.host,port:Number(b.port)||8728,username:b.username,passwordEnc:enc(b.password),useTls:!!b.useTls});s.status(201).json({id:r._id,name:r.name,host:r.host,status:r.status})}));
 async function connect(r){const a=new RouterOSAPI({host:r.host,user:r.username,password:dec(r.passwordEnc),port:r.port,timeout:10,tls:r.useTls});try{await a.connect();const i=await a.write('/system/identity/print'),v=await a.write('/system/resource/print');await a.close();return {identity:i?.[0]?.name||r.name,version:v?.[0]?.version||''}}catch(e){try{await a.close()}catch{}throw e}}
 app.post('/api/routers/:id/test',auth,tenantOnly,wrap(async(q,s)=>{const r=await Router.findOne({_id:q.params.id,tenant:q.tenant._id});if(!r)return s.status(404).json({error:'Router not found'});try{const info=await connect(r);Object.assign(r,{status:'online',lastSeen:new Date(),...info});await r.save();s.json({ok:true,...info})}catch(e){r.status='offline';await r.save();s.status(502).json({error:'Router API connection failed',detail:e.message})}}));
+app.get('/api/routers/:id/data/:section',auth,tenantOnly,wrap(async(q,s)=>{
+ const command=getReadCommand(q.params.section);
+ if(!command)return s.status(404).json({error:'Unsupported read-only RouterOS section'});
+ const r=await Router.findOne({_id:q.params.id,tenant:q.tenant._id});
+ if(!r)return s.status(404).json({error:'Router not found'});
+ const a=new RouterOSAPI({host:r.host,user:r.username,password:dec(r.passwordEnc),port:r.port,timeout:10,tls:r.useTls});
+ try{
+  await a.connect();
+  const data=await a.write(command);
+  r.status='online';r.lastSeen=new Date();await r.save();
+  s.json({router:r.name,section:q.params.section,data:Array.isArray(data)?data:[]});
+ }catch(e){
+  r.status='offline';await r.save();
+  s.status(502).json({error:'RouterOS read request failed',detail:e.message});
+ }finally{try{await a.close()}catch{}}
+}));
 app.delete('/api/routers/:id',auth,tenantOnly,wrap(async(q,s)=>{const r=await Router.findOneAndDelete({_id:q.params.id,tenant:q.tenant._id});if(!r)return s.status(404).json({error:'Router not found'});await Voucher.deleteMany({tenant:q.tenant._id,router:r._id});s.json({ok:true})}));
 app.get('/api/vouchers',auth,tenantOnly,wrap(async(q,s)=>{const v=await Voucher.find({tenant:q.tenant._id}).sort({createdAt:-1}).limit(500);s.json(v)}));
 app.post('/api/vouchers/generate',auth,tenantOnly,wrap(async(q,s)=>{const b=q.body,n=Number(b.quantity);if(!Number.isInteger(n)||n<1||n>500)return s.status(400).json({error:'Quantity must be 1 to 500'});const r=await Router.findOne({_id:b.routerId,tenant:q.tenant._id});if(!r)return s.status(404).json({error:'Router not found'});const batch='B'+Date.now().toString(36).toUpperCase(),docs=Array.from({length:n},()=>({tenant:q.tenant._id,router:r._id,batch,username:(String(b.prefix||'MC').replace(/[^a-z0-9]/gi,'').slice(0,6))+crypto.randomBytes(4).toString('hex').toUpperCase(),password:crypto.randomBytes(4).toString('hex').slice(0,8),profile:b.profile||'default',duration:b.duration||'1d',price:Math.max(0,Number(b.price)||0),createdBy:q.user._id}));const made=await Voucher.insertMany(docs);s.status(201).json({batch,count:made.length,vouchers:made})}));

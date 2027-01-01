@@ -1,0 +1,16 @@
+name = "mikrotik-cloud"
+main = "../worker/index.js"
+compatibility_date = "2026-12-31"
+workers_dev = true
+
+[assets]
+directory = "../public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api", "/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mikrotik-cloud"
+database_id = "80b7ced4-9935-4220-a0dd-bc85baa06d26"
+migrations_dir = "./migrations"
