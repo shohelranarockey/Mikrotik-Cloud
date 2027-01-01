@@ -35,6 +35,14 @@ async function authenticate(request, env) {
     return user?.active ? user : null;
   } catch { return null; }
 }
+async function decryptSecret(value, secret) {
+  const raw = Uint8Array.from(secret.match(/[a-f0-9]{2}/gi) || [], x => parseInt(x,16));
+  if (raw.length !== 32) throw new Error("ENCRYPTION_KEY must be 64 hex characters");
+  const [ivPart,cipherPart] = String(value).split(".");
+  const key = await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
+  const plain = await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(ivPart)},key,unb64(cipherPart));
+  return new TextDecoder().decode(plain);
+}
 async function encryptSecret(value, secret) {
   const raw = Uint8Array.from(secret.match(/[a-f0-9]{2}/gi) || [], x => parseInt(x,16));
   if (raw.length !== 32) throw new Error("ENCRYPTION_KEY must be 64 hex characters");
@@ -85,10 +93,14 @@ export default {
     const agent=await env.DB.prepare("SELECT id,router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
     if(!agent) return json({error:"Invalid agent token"},401);
     await env.DB.prepare("UPDATE router_agents SET last_seen=CURRENT_TIMESTAMP WHERE id=?").bind(agent.id).run();
-    const command=await env.DB.prepare("SELECT id,router_id,action,section FROM router_commands WHERE router_id=? AND status='queued' ORDER BY created_at LIMIT 1").bind(agent.router_id).first();
+    const command=await env.DB.prepare("SELECT id,router_id,action,section,payload_json FROM router_commands WHERE router_id=? AND status='queued' ORDER BY created_at LIMIT 1").bind(agent.router_id).first();
     if(!command) return json({command:null});
-    await env.DB.prepare("UPDATE router_commands SET status='running',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").bind(command.id).run();
-    return json({command});
+    const claim=await env.DB.prepare("UPDATE router_commands SET status='running',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='queued'").bind(command.id).run();
+    if(!claim.meta.changes) return json({command:null});
+    let payload={}; try { payload=JSON.parse(command.payload_json||"{}"); } catch {}
+    if(payload.password_cipher) { payload.password=await decryptSecret(payload.password_cipher,env.ENCRYPTION_KEY); delete payload.password_cipher; }
+    delete command.payload_json;
+    return json({command:{...command,payload}});
    }
    if(path==="/api/agent/result" && method==="POST") {
     const token=(request.headers.get("authorization")||"").replace(/^Bearer\s+/i,""), agent=await env.DB.prepare("SELECT router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
