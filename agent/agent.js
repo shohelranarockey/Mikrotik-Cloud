@@ -30,6 +30,37 @@ async function run(command) {
       const resource = await client.write('/system/resource/print');
       return { identity: identity?.[0]?.name || '', version: resource?.[0]?.version || '' };
     }
+    const p = command.payload || {};
+    const safe = value => {
+      const v = String(value ?? '');
+      if (!v || v.length > 128 || /[\\r\\n\\0]/.test(v)) throw new Error('Invalid RouterOS parameter');
+      return v;
+    };
+    if (command.section === 'voucherSync') {
+      const duration = safe(p.duration || '1d');
+      if (!/^(\\d+[wdhms])+$/.test(duration)) throw new Error('Voucher duration must use RouterOS interval format, e.g. 1d or 12h');
+      await client.write('/ip/hotspot/user/add', [
+        '=name=' + safe(p.username), '=password=' + safe(p.password),
+        '=profile=' + safe(p.profile || 'default'), '=limit-uptime=' + duration,
+        '=comment=Created by MikroTik Cloud'
+      ]);
+      return { voucherId: p.voucherId, username: p.username, synced: true };
+    }
+    if (command.section === 'pppProvision') {
+      await client.write('/ppp/secret/add', [
+        '=name=' + safe(p.username), '=password=' + safe(p.password),
+        '=service=pppoe', '=profile=' + safe(p.profile || 'default'),
+        '=comment=Created by MikroTik Cloud'
+      ]);
+      return { customerId: p.customerId, username: p.username, provisioned: true };
+    }
+    if (command.section === 'pppSuspend' || command.section === 'pppResume') {
+      const found = await client.write('/ppp/secret/print', ['?name=' + safe(p.username)]);
+      const row = found?.[0];
+      if (!row?.['.id']) throw new Error('PPPoE secret not found on router');
+      await client.write('/ppp/secret/set', ['=.id=' + row['.id'], '=disabled=' + (command.section === 'pppSuspend' ? 'yes' : 'no')]);
+      return { customerId: p.customerId, username: p.username, disabled: command.section === 'pppSuspend' };
+    }
     const allow = {
       identity:'/system/identity/print', resource:'/system/resource/print', interfaces:'/interface/print',
       ipAddresses:'/ip/address/print', routes:'/ip/route/print', dhcpServers:'/ip/dhcp-server/print',
