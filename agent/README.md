@@ -25,4 +25,4 @@ Create a dedicated user in Winbox → System → Users, with only the permission
 
 ## Scope
 
-The agent currently executes read-only monitoring commands and connection tests. Voucher provisioning, PPPoE changes, RADIUS, billing gateway integration, and RouterOS write operations are not enabled by this agent yet. Test with a non-production router first.
+The agent supports read-only monitoring, connection tests, Hotspot voucher creation, and basic PPPoE secret creation/suspend/resume. RouterOS write operations are restricted to these specific allowlisted operations; arbitrary commands are not accepted. Central RADIUS, payment gateway integration, and end-to-end production validation are not included. Test with a non-production router first.
