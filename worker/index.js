@@ -80,7 +80,7 @@ export default {
     return json({token:await signToken(u,env.JWT_SECRET),user:safeUser(u)});
    }
    if(path==="/api/agent/next" && method==="GET") {
-    const token=(request.headers.get("authorization")||"").replace(/^Bearer\\s+/i,"");
+    const token=(request.headers.get("authorization")||"").replace(/^Bearer\s+/i,"");
     if(!token) return json({error:"Agent token required"},401);
     const agent=await env.DB.prepare("SELECT id,router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
     if(!agent) return json({error:"Invalid agent token"},401);
@@ -91,7 +91,7 @@ export default {
     return json({command});
    }
    if(path==="/api/agent/result" && method==="POST") {
-    const token=(request.headers.get("authorization")||"").replace(/^Bearer\\s+/i,""), agent=await env.DB.prepare("SELECT router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
+    const token=(request.headers.get("authorization")||"").replace(/^Bearer\s+/i,""), agent=await env.DB.prepare("SELECT router_id,tenant_id FROM router_agents WHERE token_hash=? AND active=1").bind(await digest(token)).first();
     if(!agent) return json({error:"Invalid agent token"},401);
     const b=await body(request);
     if(!b.id) return json({error:"Command id required"},400);
@@ -101,7 +101,7 @@ export default {
    }
    const user=await authenticate(request,env);
    if(!user) return json({error:"Login required"},401);
-   const tokenMatch=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/agent-token$/i);
+   const tokenMatch=path.match(/^\/api\/routers\/([a-f0-9-]+)\/agent-token$/i);
    if(tokenMatch && method==="POST") {
     const router=await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(tokenMatch[1],user.tenant_id).first();
     if(!router) return json({error:"Router not found"},404);
@@ -109,7 +109,7 @@ export default {
     await env.DB.prepare("INSERT INTO router_agents(id,router_id,tenant_id,token_hash) VALUES(?,?,?,?) ON CONFLICT(router_id) DO UPDATE SET token_hash=excluded.token_hash,active=1,last_seen=NULL").bind(id(),router.id,user.tenant_id,await digest(token)).run();
     return json({ok:true,token,warning:"Copy this token now. It cannot be viewed again."},201);
    }
-   const commandMatch=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/commands$/i);
+   const commandMatch=path.match(/^\/api\/routers\/([a-f0-9-]+)\/commands$/i);
    if(commandMatch && method==="POST") {
     const router=await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(commandMatch[1],user.tenant_id).first();
     if(!router) return json({error:"Router not found"},404);
@@ -119,7 +119,7 @@ export default {
     await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section) VALUES(?,?,?,?,?)").bind(cid,router.id,user.tenant_id,action,action==="read"?b.section:null).run();
     return json({id:cid,status:"queued"},202);
    }
-   const commandStatus=path.match(/^\\/api\\/routers\\/([a-f0-9-]+)\\/commands\\/([a-f0-9-]+)$/i);
+   const commandStatus=path.match(/^\/api\/routers\/([a-f0-9-]+)\/commands\/([a-f0-9-]+)$/i);
    if(commandStatus && method==="GET") {
     const r=await env.DB.prepare("SELECT id,status,result_json AS resultJson,error FROM router_commands WHERE id=? AND router_id=? AND tenant_id=?").bind(commandStatus[2],commandStatus[1],user.tenant_id).first();
     return r?json({...r,result:r.resultJson?JSON.parse(r.resultJson):null}):json({error:"Command not found"},404);
@@ -184,7 +184,7 @@ export default {
     await env.DB.prepare("INSERT INTO audit_logs(id,tenant_id,user_id,action,target_type,target_id) VALUES(?,?,?,'ppp.customer.created','ppp_customer',?)").bind(id(),user.tenant_id,user.id,cid).run();
     return json({id:cid,fullName,username,profile:String(b.profile||"default"),monthlyFee:Math.max(0,Number(b.monthlyFee)||0),status:"active"},201);
    }
-   const pppMatch=path.match(/^\\/api\\/ppp-customers\\/([a-f0-9-]+)$/i);
+   const pppMatch=path.match(/^\/api\/ppp-customers\/([a-f0-9-]+)$/i);
    if(pppMatch && method==="PATCH") {
     const b=await body(request), cid=pppMatch[1];
     const old=await env.DB.prepare("SELECT id FROM ppp_customers WHERE id=? AND tenant_id=?").bind(cid,user.tenant_id).first();
@@ -211,7 +211,7 @@ export default {
     await env.DB.prepare("INSERT INTO invoices(id,tenant_id,customer_id,invoice_no,amount,due_date) VALUES(?,?,?,?,?,?)").bind(invoiceId,user.tenant_id,customer.id,invoiceNo,amount,b.dueDate||null).run();
     return json({id:invoiceId,invoiceNo,amount,status:"unpaid",dueDate:b.dueDate||null},201);
    }
-   const invoiceMatch=path.match(/^\\/api\\/invoices\\/([a-f0-9-]+)\\/paid$/i);
+   const invoiceMatch=path.match(/^\/api\/invoices\/([a-f0-9-]+)\/paid$/i);
    if(invoiceMatch && method==="POST") {
     const r=await env.DB.prepare("UPDATE invoices SET status='paid',paid_at=CURRENT_TIMESTAMP WHERE id=? AND tenant_id=? AND status='unpaid'").bind(invoiceMatch[1],user.tenant_id).run();
     return r.meta.changes?json({ok:true,status:"paid"}):json({error:"Unpaid invoice not found"},404);
