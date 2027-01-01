@@ -208,25 +208,34 @@ export default {
     return json(rows.results);
    }
    if(path==="/api/ppp-customers" && method==="POST") {
-    const b=await body(request), fullName=String(b.fullName||"").trim(), username=String(b.username||"").trim();
+    const b=await body(request), fullName=String(b.fullName||"").trim(), username=String(b.username||"").trim(), password=String(b.password||"");
     if(!fullName||!username) return json({error:"Customer name and PPP username are required"},400);
     const routerId=b.routerId||null;
     if(routerId && !await env.DB.prepare("SELECT id FROM routers WHERE id=? AND tenant_id=?").bind(routerId,user.tenant_id).first()) return json({error:"Router not found"},404);
-    const cid=id();
-    try { await env.DB.prepare("INSERT INTO ppp_customers(id,tenant_id,router_id,full_name,username,profile,monthly_fee,status) VALUES(?,?,?,?,?,?,?,'active')").bind(cid,user.tenant_id,routerId,fullName,username,String(b.profile||"default"),Math.max(0,Number(b.monthlyFee)||0)).run(); }
+    if(routerId && password.length<8) return json({error:"Set an 8+ character PPP password to provision on the router"},400);
+    const cid=id(), cipher=password?await encryptSecret(password,env.ENCRYPTION_KEY):null, profile=String(b.profile||"default");
+    try { await env.DB.prepare("INSERT INTO ppp_customers(id,tenant_id,router_id,full_name,username,profile,monthly_fee,status,password_cipher) VALUES(?,?,?,?,?,?,?,'active',?)").bind(cid,user.tenant_id,routerId,fullName,username,profile,Math.max(0,Number(b.monthlyFee)||0),cipher).run(); }
     catch(e) { if(String(e.message).includes("UNIQUE")) return json({error:"PPP username already exists in this workspace"},409); throw e; }
+    if(routerId) {
+      const agent=await env.DB.prepare("SELECT id FROM router_agents WHERE router_id=? AND tenant_id=? AND active=1").bind(routerId,user.tenant_id).first();
+      if(agent) await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section,payload_json) VALUES(?,?,?,'read','pppProvision',?)").bind(id(),routerId,user.tenant_id,JSON.stringify({customerId:cid,username,password_cipher:cipher,profile})).run();
+    }
     await env.DB.prepare("INSERT INTO audit_logs(id,tenant_id,user_id,action,target_type,target_id) VALUES(?,?,?,'ppp.customer.created','ppp_customer',?)").bind(id(),user.tenant_id,user.id,cid).run();
-    return json({id:cid,fullName,username,profile:String(b.profile||"default"),monthlyFee:Math.max(0,Number(b.monthlyFee)||0),status:"active"},201);
+    return json({id:cid,fullName,username,profile,monthlyFee:Math.max(0,Number(b.monthlyFee)||0),status:"active",provisionStatus:routerId?"queued":"not_assigned"},201);
    }
    const pppMatch=path.match(/^\/api\/ppp-customers\/([a-f0-9-]+)$/i);
    if(pppMatch && method==="PATCH") {
     const b=await body(request), cid=pppMatch[1];
-    const old=await env.DB.prepare("SELECT id FROM ppp_customers WHERE id=? AND tenant_id=?").bind(cid,user.tenant_id).first();
+    const old=await env.DB.prepare("SELECT id,router_id,username FROM ppp_customers WHERE id=? AND tenant_id=?").bind(cid,user.tenant_id).first();
     if(!old) return json({error:"Customer not found"},404);
     const fullName=String(b.fullName||"").trim(), profile=String(b.profile||"default"), fee=Math.max(0,Number(b.monthlyFee)||0), status=["active","suspended"].includes(b.status)?b.status:"active";
     if(!fullName) return json({error:"Customer name is required"},400);
     await env.DB.prepare("UPDATE ppp_customers SET full_name=?,profile=?,monthly_fee=?,status=? WHERE id=? AND tenant_id=?").bind(fullName,profile,fee,status,cid,user.tenant_id).run();
-    return json({ok:true});
+    if(old.router_id) {
+      const agent=await env.DB.prepare("SELECT id FROM router_agents WHERE router_id=? AND tenant_id=? AND active=1").bind(old.router_id,user.tenant_id).first();
+      if(agent) await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section,payload_json) VALUES(?,?,?,'read',?,?)").bind(id(),old.router_id,user.tenant_id,status==="suspended"?"pppSuspend":"pppResume",JSON.stringify({customerId:cid,username:old.username})).run();
+    }
+    return json({ok:true,provisionStatus:old.router_id?"queued":"not_assigned"});
    }
    if(pppMatch && method==="DELETE") {
     const r=await env.DB.prepare("DELETE FROM ppp_customers WHERE id=? AND tenant_id=?").bind(pppMatch[1],user.tenant_id).run();
