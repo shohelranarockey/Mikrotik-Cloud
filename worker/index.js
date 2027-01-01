@@ -141,6 +141,11 @@ export default {
     await env.DB.prepare("INSERT INTO router_commands(id,router_id,tenant_id,action,section) VALUES(?,?,?,?,?)").bind(cid,router.id,user.tenant_id,action,action==="read"?b.section:null).run();
     return json({id:cid,status:"queued"},202);
    }
+   const genericCommand=path.match(/^\\/api\\/commands\\/([a-f0-9-]+)$/i);
+   if(genericCommand && method==="GET") {
+    const r=await env.DB.prepare("SELECT id,status,result_json AS resultJson,error FROM router_commands WHERE id=? AND tenant_id=?").bind(genericCommand[1],user.tenant_id).first();
+    return r?json({...r,result:r.resultJson?JSON.parse(r.resultJson):null}):json({error:"Command not found"},404);
+   }
    const commandStatus=path.match(/^\/api\/routers\/([a-f0-9-]+)\/commands\/([a-f0-9-]+)$/i);
    if(commandStatus && method==="GET") {
     const r=await env.DB.prepare("SELECT id,status,result_json AS resultJson,error FROM router_commands WHERE id=? AND router_id=? AND tenant_id=?").bind(commandStatus[2],commandStatus[1],user.tenant_id).first();
